@@ -34,7 +34,15 @@ EXPERIMENT = "lec08-gate"
 
 # 回答の中の出典「第N回・PDF p.N」。N（回）を取り出す
 CITATION = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*p\.?\s*\d+")
-CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回"}
+# 出典の「第N回・PDF p.51, p.52」から、(回, ページ) を取り出す。「p.51-52」のような範囲も読む
+CITATION_PAGES = re.compile(
+    r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*"
+    r"(p\.?\s*\d+(?:\s*[-–〜~]\s*\d+)?(?:\s*[,、，]\s*(?:p\.?\s*)?\d+(?:\s*[-–〜~]\s*\d+)?)*)"
+)
+PAGE_NUMBER = re.compile(r"(\d+)(?:\s*[-–〜~]\s*(\d+))?")
+MAX_PAGE_RANGE = 20  # 「p.1-300」のような極端な範囲は、両端のページだけを数える
+CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回",
+               "cited_pages": "出典のページ"}
 
 # 答えを決めるもの（モデル・指示・参照データ・行動・物差し）と、run に記録する項目の対応
 CATEGORIES = {
@@ -150,6 +158,19 @@ def stage0(current: dict, baseline: dict | None) -> bool:
 
 
 # ---------------------------------------------------------------- 段階1
+def cited_pages(answer: str) -> set[tuple[int, int]]:
+    """回答の出典から、(回, ページ) の集まりを取り出す。例: 「第2回・PDF p.51, p.52」→ {(2, 51), (2, 52)}"""
+    pages = set()
+    for lecture, tail in CITATION_PAGES.findall(answer):
+        for start, end in PAGE_NUMBER.findall(tail):
+            first, last = int(start), int(end or start)
+            if 0 <= last - first <= MAX_PAGE_RANGE:
+                pages |= {(int(lecture), n) for n in range(first, last + 1)}
+            else:
+                pages |= {(int(lecture), first), (int(lecture), last)}
+    return pages
+
+
 def check_answer(answer: str, called: list[str], search_errors: list[str], expect_lecture: int,
                  retrieved: set[tuple[int, int]]) -> dict:
     """ルールで判定する。どれも LLM を呼ばずに決まる。
@@ -157,12 +178,14 @@ def check_answer(answer: str, called: list[str], search_errors: list[str], expec
     retrieved は、検索で取得したページの (回, ページ) の集まり。例: {(2, 51), (2, 52)}
     """
     cited = {int(n) for n in CITATION.findall(answer)}
-    # TODO(第8回 宿題・実装): 回答に書いたページが retrieved に含まれるかを確かめるルールを足そう
+    pages = cited_pages(answer)
     return {
         "citation": bool(cited),
         "searched": "search_materials" in called,
         "no_search_error": not search_errors,
         "expected_lecture": expect_lecture in cited,
+        # 出典に書いたページが、すべて検索で取得したページに含まれる（検索していないページを書いていない）
+        "cited_pages": bool(pages) and pages <= retrieved,
     }
 
 
